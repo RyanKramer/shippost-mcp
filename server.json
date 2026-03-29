@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.RyanKramer/shippost-mcp",
+  "description": "Twitter/X tools for AI agents — read timelines, post tweets, search, and engage",
+  "repository": {
+    "url": "https://github.com/RyanKramer/shippost-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "shippost-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "description": "Your Twitter OAuth 2.0 access token",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": true,
+          "name": "TWITTER_ACCESS_TOKEN"
+        },
+        {
+          "description": "Twitter refresh token for automatic renewal",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true,
+          "name": "TWITTER_REFRESH_TOKEN"
+        },
+        {
+          "description": "Your Twitter app client ID (needed for token refresh)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "TWITTER_CLIENT_ID"
+        },
+        {
+          "description": "ShipPost API key for AI-powered features (get at https://shippost.ai)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true,
+          "name": "SHIPPOST_API_KEY"
+        }
+      ]
+    }
+  ]
+}
