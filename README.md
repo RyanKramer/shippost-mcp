@@ -1,3 +1,4 @@
+<!-- mcp-name: io.github.RyanKramer/shippost-mcp -->
 # ShipPost MCP — Twitter/X tools for AI agents
 
 Give any AI agent (Claude Code, Cursor, Windsurf, etc.) the ability to read, write, and engage on Twitter/X.
