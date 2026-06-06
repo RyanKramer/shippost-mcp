@@ -43,6 +43,41 @@
           "format": "string",
           "isSecret": true,
           "name": "SHIPPOST_API_KEY"
+        },
+        {
+          "description": "Optional read backend. Set to hermes to route public lookup/search reads through Hermes Tweet/Xquik",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "SHIPPOST_READ_BACKEND"
+        },
+        {
+          "description": "Hermes Tweet/Xquik API key for optional public lookup/search reads",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true,
+          "name": "HERMES_TWEET_API_KEY"
+        },
+        {
+          "description": "Existing Xquik API key alias for optional public lookup/search reads",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true,
+          "name": "XQUIK_API_KEY"
+        },
+        {
+          "description": "Custom Hermes Tweet/Xquik base URL for the optional read backend",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "HERMES_TWEET_BASE_URL"
+        },
+        {
+          "description": "Existing Xquik base URL alias for the optional read backend",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "XQUIK_BASE_URL"
         }
       ]
     }
