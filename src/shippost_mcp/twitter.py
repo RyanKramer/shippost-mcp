@@ -10,6 +10,8 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -17,9 +19,172 @@ logger = logging.getLogger(__name__)
 
 TWITTER_API = "https://api.twitter.com/2"
 TWITTER_TOKEN_URL = "https://api.twitter.com/2/oauth2/token"
+HERMES_TWEET_BASE_URL = "https://xquik.com"
 
 # Where we persist refreshed tokens between MCP server restarts
 TOKEN_CACHE_PATH = Path.home() / ".shippost-mcp" / "tokens.json"
+
+
+def _clamp(value: int, minimum: int, maximum: int) -> int:
+    return min(max(value, minimum), maximum)
+
+
+def _env_first(*names: str, default: str = "") -> str:
+    for name in names:
+        value = os.environ.get(name, "")
+        if value:
+            return value
+    return default
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _find_first_dict(value: Any, keys: tuple[str, ...]) -> dict:
+    if isinstance(value, dict):
+        for key in keys:
+            item = value.get(key)
+            if isinstance(item, dict):
+                return item
+        return value
+    return {}
+
+
+def _find_items(value: Any) -> list[dict]:
+    if isinstance(value, list):
+        return [_as_dict(item) for item in value if isinstance(item, dict)]
+    if not isinstance(value, dict):
+        return []
+    for key in ("data", "tweets", "results", "items"):
+        items = value.get(key)
+        if isinstance(items, list):
+            return [_as_dict(item) for item in items if isinstance(item, dict)]
+        if isinstance(items, dict):
+            nested = _find_items(items)
+            if nested:
+                return nested
+    return []
+
+
+def _text_field(data: dict, *names: str) -> str:
+    for name in names:
+        value = data.get(name)
+        if value is not None:
+            return str(value)
+    return ""
+
+
+def _number_field(data: dict, *names: str) -> int:
+    for name in names:
+        value = data.get(name)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    return 0
+
+
+def _metric(data: dict, metrics: dict, *names: str) -> int:
+    return _number_field(metrics, *names) or _number_field(data, *names)
+
+
+def _author_username(tweet: dict) -> str:
+    author = tweet.get("author") or tweet.get("user") or tweet.get("creator")
+    if isinstance(author, str):
+        return author.lstrip("@")
+    if isinstance(author, dict):
+        return _text_field(author, "username", "screen_name", "handle").lstrip("@")
+    return _text_field(tweet, "username", "author_username", "screen_name").lstrip("@")
+
+
+class HermesTweetClient:
+    """Optional Hermes Tweet/Xquik backend for public read operations."""
+
+    def __init__(self):
+        self.api_key = _env_first("HERMES_TWEET_API_KEY", "XQUIK_API_KEY")
+        self.base_url = _env_first(
+            "HERMES_TWEET_BASE_URL",
+            "XQUIK_BASE_URL",
+            default=HERMES_TWEET_BASE_URL,
+        ).rstrip("/") + "/"
+
+    @classmethod
+    def enabled(cls) -> bool:
+        backend = _env_first("SHIPPOST_READ_BACKEND", "HERMES_TWEET_READ_BACKEND").lower()
+        return backend in {"hermes", "hermes-tweet", "xquik"}
+
+    def _headers(self) -> dict[str, str]:
+        if not self.api_key:
+            raise RuntimeError(
+                "Hermes Tweet read backend is enabled but no API key is configured. "
+                "Set HERMES_TWEET_API_KEY or XQUIK_API_KEY."
+            )
+        if self.api_key.startswith("xq_"):
+            return {"x-api-key": self.api_key}
+        return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _request(self, path: str, params: dict[str, str] | None = None) -> Any:
+        url = urljoin(self.base_url, path.lstrip("/"))
+        with httpx.Client(timeout=30) as client:
+            response = client.get(url, params=params, headers=self._headers())
+        if response.status_code != 200:
+            raise RuntimeError(f"Hermes Tweet API error {response.status_code}: {response.text[:300]}")
+        return response.json()
+
+    def get_user(self, username: str) -> dict:
+        payload = self._request(f"/api/v1/x/users/{quote(username.lstrip('@'), safe='')}")
+        user = _find_first_dict(payload, ("data", "user", "profile", "result"))
+        metrics = _as_dict(user.get("public_metrics") or user.get("metrics"))
+        handle = _text_field(user, "username", "screen_name", "handle").lstrip("@")
+        return {
+            "id": _text_field(user, "id", "user_id", "rest_id"),
+            "name": _text_field(user, "name", "display_name"),
+            "username": handle or username.lstrip("@"),
+            "bio": _text_field(user, "bio", "description"),
+            "followers": _metric(user, metrics, "followers_count", "followers"),
+            "following": _metric(user, metrics, "following_count", "following"),
+            "tweet_count": _metric(user, metrics, "tweet_count", "statuses_count", "tweets"),
+            "profile_image_url": _text_field(user, "profile_image_url", "avatar_url", "avatar"),
+            "created_at": _text_field(user, "created_at", "createdAt"),
+        }
+
+    def get_tweet(self, tweet_id: str) -> dict:
+        payload = self._request(f"/api/v1/x/tweets/{quote(tweet_id, safe='')}")
+        tweet = _find_first_dict(payload, ("data", "tweet", "result"))
+        return self._normalize_tweet(tweet)
+
+    def search(self, query: str, max_results: int = 10) -> list[dict]:
+        payload = self._request(
+            "/api/v1/x/tweets/search",
+            {"q": query, "limit": str(_clamp(max_results, 10, 100))},
+        )
+        return [self._normalize_tweet(tweet) for tweet in _find_items(payload)]
+
+    def _normalize_tweet(self, tweet: dict) -> dict:
+        metrics = _as_dict(tweet.get("public_metrics") or tweet.get("metrics"))
+        author_data = _as_dict(tweet.get("author") or tweet.get("user") or tweet.get("creator"))
+        author_metrics = _as_dict(author_data.get("public_metrics") or author_data.get("metrics"))
+        author = _author_username(tweet) or "?"
+        tweet_id = _text_field(tweet, "id", "tweet_id", "tweetId", "rest_id")
+        return {
+            "id": tweet_id,
+            "text": _text_field(tweet, "text", "full_text", "fullText", "content"),
+            "author": f"@{author}",
+            "author_followers": (
+                _metric(tweet, metrics, "author_followers", "followers_count", "followers")
+                or _metric(author_data, author_metrics, "followers_count", "followers")
+            ),
+            "likes": _metric(tweet, metrics, "like_count", "likes", "favorite_count"),
+            "retweets": _metric(tweet, metrics, "retweet_count", "retweets"),
+            "replies": _metric(tweet, metrics, "reply_count", "replies"),
+            "impressions": _metric(tweet, metrics, "impression_count", "impressions"),
+            "created_at": _text_field(tweet, "created_at", "createdAt"),
+            "conversation_id": _text_field(tweet, "conversation_id", "conversationId"),
+            "url": _text_field(tweet, "url") or f"https://x.com/{author}/status/{tweet_id}",
+        }
 
 
 class TwitterClient:
@@ -32,6 +197,7 @@ class TwitterClient:
         self.user_id = os.environ.get("TWITTER_USER_ID", "")
         self.username = os.environ.get("TWITTER_USERNAME", "")
         self.token_expires_at = 0.0
+        self.hermes = HermesTweetClient() if HermesTweetClient.enabled() else None
 
         # Try loading cached tokens (from a previous refresh)
         self._load_cached_tokens()
@@ -240,6 +406,9 @@ class TwitterClient:
 
     def get_user(self, username: str) -> dict:
         """Get a user's profile by username."""
+        if self.hermes:
+            return self.hermes.get_user(username)
+
         data = self._get(f"/users/by/username/{username}", {
             "user.fields": "description,public_metrics,profile_image_url,created_at",
         })
@@ -259,6 +428,9 @@ class TwitterClient:
 
     def get_tweet(self, tweet_id: str) -> dict:
         """Get a specific tweet by ID."""
+        if self.hermes:
+            return self.hermes.get_tweet(tweet_id)
+
         data = self._get(f"/tweets/{tweet_id}", {
             "tweet.fields": "author_id,created_at,public_metrics,conversation_id,in_reply_to_user_id",
             "expansions": "author_id",
@@ -286,6 +458,9 @@ class TwitterClient:
 
     def search(self, query: str, max_results: int = 10) -> list[dict]:
         """Search recent tweets."""
+        if self.hermes:
+            return self.hermes.search(query, max_results)
+
         data = self._get("/tweets/search/recent", {
             "query": f"{query} -is:retweet lang:en",
             "max_results": str(min(max(max_results, 10), 100)),
